@@ -73,7 +73,7 @@ jobs:
             TextView log;
             EditText input;
             boolean hindi = false;
-            int CYAN = Color.rgb(79, 212, 255);
+            int CYAN = Color.rgb(130, 110, 255);
 
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
@@ -84,29 +84,52 @@ jobs:
               if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
               LinearLayout root = new LinearLayout(this);
               root.setOrientation(LinearLayout.VERTICAL);
-              root.setBackgroundColor(Color.rgb(6, 20, 32));
+              root.setBackgroundColor(Color.rgb(5, 6, 20));
               root.setPadding(32, 32, 32, 32);
               root.setFitsSystemWindows(true);
+              LinearLayout top = new LinearLayout(this);
+              TextView title = new TextView(this);
+              title.setText("J A R V I S");
+              title.setTextColor(CYAN);
+              title.setTextSize(22);
+              top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+              Button set = new Button(this);
+              set.setText("⚙");
+              set.setTextSize(22);
+              set.setTextColor(Color.WHITE);
+              set.setBackground(round(Color.rgb(20, 30, 60)));
+              set.setOnClickListener(v -> settings());
+              top.addView(set, new LinearLayout.LayoutParams(140, 140));
+              root.addView(top);
               View core = new View(this) {
                 Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                Paint glow = new Paint();
+                @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                  glow.setShader(new RadialGradient(w / 2f, h / 2f, Math.max(1, Math.min(w, h) / 2f),
+                    (CYAN & 0xFFFFFF) | 0x66000000, CYAN & 0xFFFFFF, Shader.TileMode.CLAMP));
+                }
                 @Override protected void onDraw(Canvas c) {
-                  float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) - 20;
-                  p.setColor(CYAN);
-                  p.setShadowLayer(30, 0, 0, CYAN);
-                  float t = (System.currentTimeMillis() % 6000) * .06f;
-                  p.setStyle(Paint.Style.STROKE);
-                  for (int k = 0; k < 3; k++) {
-                    float q = r * (1 - k * .22f);
-                    p.setStrokeWidth(6 + k * 6);
-                    for (int j = 0; j < 3; j++)
-                      c.drawArc(x - q, y - q, x + q, y + q, (k % 2 == 0 ? t : -t) + j * 120, 70 + k * 10, false, p);
+                  float x = getWidth() / 2f, y = getHeight() / 2f, size = Math.min(x, y) * .65f;
+                  double t = (android.os.SystemClock.uptimeMillis() % 1000000) / 1000.0;
+                  c.drawCircle(x, y, Math.min(x, y), glow);
+                  double tilt = .5 + .35 * Math.sin(t * .4);
+                  for (int i = 0; i < 500; i++) {
+                    double u = i * Math.PI * 2 / 500, ring = 1 + .42 * Math.cos(5 * u);
+                    double px = ring * Math.cos(2 * u + t * .6), pz = ring * Math.sin(2 * u + t * .6), py = .42 * Math.sin(5 * u);
+                    double yy = py * Math.cos(tilt) - pz * Math.sin(tilt), zz = py * Math.sin(tilt) + pz * Math.cos(tilt);
+                    double depth = 3 / (3 + zz);
+                    double pulse = .5 + .5 * Math.sin(u * 6 - t * 4);
+                    int red = (int) (Color.red(CYAN) * (1 - pulse) + 255 * pulse);
+                    int alpha = Math.max(60, Math.min(255, (int) (170 * depth * depth)));
+                    p.setColor(Color.argb(alpha, red, Color.green(CYAN), Color.blue(CYAN)));
+                    c.drawCircle((float) (x + px * size * depth), (float) (y + yy * size * depth), (float) (3 + 4 * depth * pulse), p);
                   }
-                  p.setStyle(Paint.Style.FILL);
-                  c.drawCircle(x, y, r * .22f, p);
+                  p.setColor(Color.WHITE);
+                  c.drawCircle(x, y, (float) (14 + 5 * Math.sin(t * 3)), p);
                   postInvalidateOnAnimation();
                 }
               };
-              root.addView(core, new LinearLayout.LayoutParams(-1, pop ? 320 : 500));
+              root.addView(core, new LinearLayout.LayoutParams(-1, pop ? 340 : 640));
               log = new TextView(this);
               log.setTextColor(Color.WHITE);
               log.setTextSize(17);
@@ -122,7 +145,7 @@ jobs:
               input.setHintTextColor(Color.GRAY);
               root.addView(input);
               LinearLayout row = new LinearLayout(this);
-              Button send = button(row, "Send"), mic = button(row, "Speak"), lang = button(row, "English");
+              Button send = button(row, "Send"), mic = button(row, "🎤"), lang = button(row, "English");
               send.setOnClickListener(v -> { run(input.getText().toString()); input.setText(""); });
               lang.setOnClickListener(v -> { hindi = !hindi; lang.setText(hindi ? "हिन्दी" : "English"); });
               mic.setOnClickListener(v -> {
@@ -132,8 +155,6 @@ jobs:
                 try { startActivityForResult(i, 1); } catch (Exception e) { reply("Voice input is not available."); }
               });
               root.addView(row);
-              Button set = button(row, "⚙");
-              set.setOnClickListener(v -> settings());
               setContentView(root);
               if (pop) {
                 getWindow().setGravity(Gravity.BOTTOM);
