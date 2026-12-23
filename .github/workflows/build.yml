@@ -48,7 +48,6 @@ jobs:
               <receiver android:name=".Reminder" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
               <activity android:name=".Popup" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
               <service android:name=".Wake" android:exported="false" android:foregroundServiceType="microphone"/>
-              <service android:name=".Notes" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>
             </application>
           </manifest>
           EOF
@@ -234,9 +233,7 @@ jobs:
               android.content.SharedPreferences p = Reminder.prefs(this);
               Reminder.newDay(this);
               Matcher m;
-              if (has(s, "read messages", "read my messages", "मैसेज पढ़")) {
-                reply(Notes.last.isEmpty() ? "No new messages captured. Check notification access in settings." : String.join(". ", Notes.last));
-              } else if (s.startsWith("remember ")) {
+              if (s.startsWith("remember ")) {
                 p.edit().putString("memory", p.getString("memory", "") + s.substring(9) + "\n").apply();
                 reply("I will remember that.");
               } else if (s.startsWith("goal ") || s.startsWith("add goal ")) {
@@ -367,8 +364,7 @@ jobs:
               EditText pitch = field(box, "Voice pitch (0.5 to 2)", "" + p.getFloat("pitch", .8f));
               EditText rate = field(box, "Voice speed (0.5 to 2)", "" + p.getFloat("rate", 1f));
               EditText model = field(box, "AI model", p.getString("model", "gemini-3.5-flash-lite"));
-              String[][] pages = {{"Allow popup over apps", "android.settings.action.MANAGE_OVERLAY_PERMISSION"},
-                {"Allow message reading", "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"}};
+              String[][] pages = {{"Allow popup over apps", "android.settings.action.MANAGE_OVERLAY_PERMISSION"}};
               for (String[] page : pages) {
                 Button b = new Button(this);
                 b.setText(page[0]);
@@ -479,24 +475,6 @@ jobs:
           cat > $d/Popup.java <<'EOF'
           package com.me.jarvis;
           public class Popup extends MainActivity {}
-          EOF
-          cat > $d/Notes.java <<'EOF'
-          package com.me.jarvis;
-          import android.service.notification.*;
-          import java.util.*;
-          public class Notes extends NotificationListenerService {
-            static List<String> last = new ArrayList<>();
-            @Override public void onNotificationPosted(StatusBarNotification n) {
-              if (n.isOngoing() || n.getPackageName().equals(getPackageName())) return;
-              CharSequence t = n.getNotification().extras.getCharSequence("android.title");
-              CharSequence x = n.getNotification().extras.getCharSequence("android.text");
-              if (t == null || x == null) return;
-              String m = "From " + t + ": " + x;
-              last.remove(m);
-              last.add(m);
-              if (last.size() > 5) last.remove(0);
-            }
-          }
           EOF
           cat > $d/Wake.java <<'EOF'
           package com.me.jarvis;
