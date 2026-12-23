@@ -28,6 +28,9 @@ jobs:
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
             <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <queries>
               <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
@@ -37,6 +40,7 @@ jobs:
               <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
+              <receiver android:name=".Reminder" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
             </application>
           </manifest>
           EOF
@@ -67,6 +71,8 @@ jobs:
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
               tts = new TextToSpeech(this, s -> {});
+              Reminder.schedule(this);
+              if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
               LinearLayout root = new LinearLayout(this);
               root.setOrientation(LinearLayout.VERTICAL);
               root.setBackgroundColor(Color.rgb(6, 20, 32));
@@ -77,12 +83,18 @@ jobs:
                 @Override protected void onDraw(Canvas c) {
                   float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) - 20;
                   p.setColor(CYAN);
+                  p.setShadowLayer(30, 0, 0, CYAN);
+                  float t = (System.currentTimeMillis() % 6000) * .06f;
                   p.setStyle(Paint.Style.STROKE);
-                  p.setStrokeWidth(8); c.drawCircle(x, y, r, p);
-                  p.setStrokeWidth(28); p.setPathEffect(new DashPathEffect(new float[]{40, 20}, 0));
-                  c.drawCircle(x, y, r * .7f, p);
-                  p.setPathEffect(null); p.setStyle(Paint.Style.FILL);
-                  c.drawCircle(x, y, r * .35f, p);
+                  for (int k = 0; k < 3; k++) {
+                    float q = r * (1 - k * .22f);
+                    p.setStrokeWidth(6 + k * 6);
+                    for (int j = 0; j < 3; j++)
+                      c.drawArc(x - q, y - q, x + q, y + q, (k % 2 == 0 ? t : -t) + j * 120, 70 + k * 10, false, p);
+                  }
+                  p.setStyle(Paint.Style.FILL);
+                  c.drawCircle(x, y, r * .22f, p);
+                  postInvalidateDelayed(33);
                 }
               };
               root.addView(core, new LinearLayout.LayoutParams(-1, 500));
@@ -152,7 +164,9 @@ jobs:
             void run(String raw) {
               String s = raw.toLowerCase(Locale.ROOT).replace("a.m.", "am").replace("p.m.", "pm").trim();
               if (s.isEmpty()) return;
+              if (s.startsWith("key ")) { Reminder.prefs(this).edit().putString("key", raw.trim().substring(4).trim()).apply(); reply("AI key saved."); return; }
               log.append("You: " + raw + "\n");
+              if (local(raw.trim(), s)) return;
               s = strip(s, "hey", "jarvis", "please", "जार्विस");
               Matcher n = Pattern.compile("(\\d{1,2})(?::(\\d{2}))?").matcher(s);
               if (has(s, "timer", "टाइमर")) {
@@ -183,8 +197,100 @@ jobs:
               } else if (has(s, "search", "google", "सर्च", "गूगल")) {
                 web("https://www.google.com/search?q=", strip(s, "search", "google", "for", "on", "par", "pe", "पर", "सर्च", "गूगल", "करो", "karo"));
               } else {
-                reply("I do not know that command yet.");
+                ask(raw);
               }
+            }
+
+
+            List<String> history = new ArrayList<>();
+
+            boolean local(String raw, String s) {
+              android.content.SharedPreferences p = Reminder.prefs(this);
+              Reminder.newDay(this);
+              Matcher m;
+              if (s.startsWith("remember ")) {
+                p.edit().putString("memory", p.getString("memory", "") + s.substring(9) + "\n").apply();
+                reply("I will remember that.");
+              } else if (s.startsWith("goal ") || s.startsWith("add goal ")) {
+                p.edit().putString("goals", p.getString("goals", "") + s.substring(s.indexOf("goal ") + 5).replace("\n", " ") + "\n").apply();
+                reply("Goal added.");
+              } else if ((m = Pattern.compile("^done (\\d+)$").matcher(s)).find()) {
+                String[] g = p.getString("goals", "").split("\n");
+                int i = Integer.parseInt(m.group(1)) - 1;
+                if (i < 0 || i >= g.length || g[i].isEmpty()) { reply("No goal with that number."); return true; }
+                if (!g[i].startsWith("✓ ")) g[i] = "✓ " + g[i];
+                p.edit().putString("goals", String.join("\n", g) + "\n").apply();
+                reply("Well done.");
+              } else if ((m = Pattern.compile("^(status|check) time (\\d{1,2}):(\\d{2})$").matcher(s)).find()) {
+                int h = Integer.parseInt(m.group(2)), min = Integer.parseInt(m.group(3));
+                if (h > 23 || min > 59) { reply("Use 24 hour time, like 23:00."); return true; }
+                p.edit().putInt(m.group(1) + "H", h).putInt(m.group(1) + "M", min).apply();
+                Reminder.schedule(this);
+                reply("Time updated.");
+              } else if (s.equals("status") || s.equals("goals") || s.equals("स्टेटस")) {
+                reply(Reminder.report(this));
+              } else if (s.equals("good night") || s.equals("गुड नाइट")) {
+                p.edit().putLong("slept", System.currentTimeMillis()).apply();
+                reply("Good night. Sleep tracking started.");
+              } else if (s.equals("good morning") || s.equals("गुड मॉर्निंग")) {
+                long t = p.getLong("slept", 0);
+                if (t == 0) { reply("Good morning. Say good night before sleeping so I can track it."); return true; }
+                long min = (System.currentTimeMillis() - t) / 60000;
+                String d = min / 60 + " hours " + min % 60 + " minutes";
+                p.edit().remove("slept").putString("lastSleep", d).apply();
+                reply("Good morning. You slept " + d + ".");
+              } else if (s.matches("neet date \\d{4}-\\d{2}-\\d{2}")) {
+                try { java.time.LocalDate.parse(s.substring(10)); p.edit().putString("neet", s.substring(10)).apply(); reply("NEET date saved."); }
+                catch (Exception e) { reply("That date is not valid."); }
+              } else if (s.contains("neet") && has(s, "days", "din", "दिन")) {
+                reply(Reminder.neet(this));
+              } else return false;
+              return true;
+            }
+
+            void ask(String q) {
+              android.content.SharedPreferences p = Reminder.prefs(this);
+              String key = p.getString("key", "");
+              if (key.isEmpty()) { reply("To answer questions I need an AI key. Type: key YOUR_KEY"); return; }
+              String system = "You are Jarvis, a helpful assistant. Reply briefly in the user's language (Hindi, English or Hinglish), plain text. "
+                + "You cannot perform phone actions from this chat. Today is " + java.time.LocalDateTime.now()
+                + ". Saved facts: " + p.getString("memory", "") + " " + Reminder.report(this);
+              history.add(q);
+              List<String> turns = new ArrayList<>(history);
+              log.append("Jarvis is thinking...\n");
+              new Thread(() -> {
+                String out;
+                try {
+                  org.json.JSONArray all = new org.json.JSONArray();
+                  for (int i = 0; i < turns.size(); i++)
+                    all.put(new org.json.JSONObject().put("role", i % 2 == 0 ? "user" : "model").put("parts", parts(turns.get(i))));
+                  org.json.JSONObject body = new org.json.JSONObject().put("contents", all)
+                    .put("systemInstruction", new org.json.JSONObject().put("parts", parts(system)));
+                  java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent").openConnection();
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(60000);
+                  c.setRequestProperty("Content-Type", "application/json");
+                  c.setRequestProperty("x-goog-api-key", key);
+                  c.setDoOutput(true);
+                  c.getOutputStream().write(body.toString().getBytes("UTF-8"));
+                  int code = c.getResponseCode();
+                  if (code != 200) throw new Exception("AI error " + code + (code == 429 ? ": free limit reached, try later." : ". Check your key."));
+                  String json = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next();
+                  out = new org.json.JSONObject(json).getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                } catch (Exception e) { out = null; String msg = "Could not answer. " + e.getMessage(); runOnUiThread(() -> { history.clear(); reply(msg); }); }
+                String answer = out;
+                if (answer != null) runOnUiThread(() -> {
+                  history.add(answer);
+                  while (history.size() > 8) { history.remove(0); history.remove(0); }
+                  reply(answer);
+                });
+              }).start();
+            }
+
+            org.json.JSONArray parts(String t) throws Exception {
+              return new org.json.JSONArray().put(new org.json.JSONObject().put("text", t));
             }
 
             void open(String name) {
@@ -205,6 +311,66 @@ jobs:
             }
 
             @Override protected void onDestroy() { tts.shutdown(); super.onDestroy(); }
+          }
+          EOF
+          cat > app/src/main/java/com/me/jarvis/Reminder.java <<'EOF'
+          package com.me.jarvis;
+
+          import android.app.*;
+          import android.content.*;
+          import java.time.*;
+          import java.time.temporal.ChronoUnit;
+
+          public class Reminder extends BroadcastReceiver {
+            static SharedPreferences prefs(Context c) { return c.getSharedPreferences("j", 0); }
+
+            static void newDay(Context c) {
+              String today = LocalDate.now().toString();
+              SharedPreferences p = prefs(c);
+              if (!today.equals(p.getString("day", ""))) p.edit().putString("day", today).remove("goals").apply();
+            }
+
+            static String neet(Context c) {
+              String d = prefs(c).getString("neet", "2027-05-02");
+              long n = ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(d));
+              return n + " days left for NEET (" + d + (d.equals("2027-05-02") ? ", expected date, not official" : "") + ").";
+            }
+
+            static String report(Context c) {
+              newDay(c);
+              String[] g = prefs(c).getString("goals", "").split("\n");
+              StringBuilder b = new StringBuilder("Today's goals:\n");
+              for (int i = 0; i < g.length; i++) if (!g[i].isEmpty()) b.append(i + 1).append(". ").append(g[i]).append('\n');
+              return b + "Last sleep: " + prefs(c).getString("lastSleep", "not tracked") + "\n" + neet(c);
+            }
+
+            static void schedule(Context c) {
+              set(c, 1, prefs(c).getInt("checkH", 20), prefs(c).getInt("checkM", 0));
+              set(c, 2, prefs(c).getInt("statusH", 23), prefs(c).getInt("statusM", 0));
+            }
+
+            static void set(Context c, int id, int h, int m) {
+              LocalDateTime t = LocalDate.now().atTime(h, m);
+              if (!t.isAfter(LocalDateTime.now())) t = t.plusDays(1);
+              PendingIntent pi = PendingIntent.getBroadcast(c, id, new Intent(c, Reminder.class).putExtra("id", id),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              c.getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
+                t.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), pi);
+            }
+
+            @Override public void onReceive(Context c, Intent i) {
+              int id = i.getIntExtra("id", 0);
+              if (id != 0) {
+                NotificationManager n = c.getSystemService(NotificationManager.class);
+                n.createNotificationChannel(new NotificationChannel("j", "Jarvis", NotificationManager.IMPORTANCE_HIGH));
+                String text = id == 1 ? "Did you complete your goals? Open me and say done 1, done 2...\n" + report(c) : report(c);
+                n.notify(id, new Notification.Builder(c, "j").setSmallIcon(android.R.drawable.ic_dialog_info)
+                  .setContentTitle(id == 1 ? "Goal check" : "Daily status").setContentText(text)
+                  .setStyle(new Notification.BigTextStyle().bigText(text)).setAutoCancel(true)
+                  .setContentIntent(PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE)).build());
+              }
+              schedule(c);
+            }
           }
           EOF
       - name: Build
