@@ -1,0 +1,215 @@
+name: Build Jarvis APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/me/jarvis
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.me.jarvis'
+            compileSdk 35
+            defaultConfig { applicationId 'com.me.jarvis'; minSdk 26; targetSdk 35; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+            <queries>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+            </queries>
+            <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/me/jarvis/MainActivity.java <<'EOF'
+          package com.me.jarvis;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.*;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.AlarmClock;
+          import android.speech.RecognizerIntent;
+          import android.speech.tts.TextToSpeech;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+          import java.util.regex.*;
+
+          public class MainActivity extends Activity {
+            TextToSpeech tts;
+            TextView log;
+            EditText input;
+            boolean hindi = false;
+            static final int CYAN = Color.rgb(79, 212, 255);
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              tts = new TextToSpeech(this, s -> {});
+              LinearLayout root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setBackgroundColor(Color.rgb(6, 20, 32));
+              root.setPadding(32, 32, 32, 32);
+              root.setFitsSystemWindows(true);
+              View core = new View(this) {
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(Canvas c) {
+                  float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) - 20;
+                  p.setColor(CYAN);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(8); c.drawCircle(x, y, r, p);
+                  p.setStrokeWidth(28); p.setPathEffect(new DashPathEffect(new float[]{40, 20}, 0));
+                  c.drawCircle(x, y, r * .7f, p);
+                  p.setPathEffect(null); p.setStyle(Paint.Style.FILL);
+                  c.drawCircle(x, y, r * .35f, p);
+                }
+              };
+              root.addView(core, new LinearLayout.LayoutParams(-1, 500));
+              log = new TextView(this);
+              log.setTextColor(Color.WHITE);
+              log.setTextSize(17);
+              log.setText("Jarvis: At your service.\n");
+              ScrollView scroll = new ScrollView(this);
+              scroll.addView(log);
+              root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+              input = new EditText(this);
+              input.setHint("Type a command");
+              input.setTextColor(Color.WHITE);
+              input.setHintTextColor(Color.GRAY);
+              root.addView(input);
+              LinearLayout row = new LinearLayout(this);
+              Button send = button(row, "Send"), mic = button(row, "Speak"), lang = button(row, "English");
+              send.setOnClickListener(v -> { run(input.getText().toString()); input.setText(""); });
+              lang.setOnClickListener(v -> { hindi = !hindi; lang.setText(hindi ? "हिन्दी" : "English"); });
+              mic.setOnClickListener(v -> {
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, hindi ? "hi-IN" : "en-IN");
+                try { startActivityForResult(i, 1); } catch (Exception e) { reply("Voice input is not available."); }
+              });
+              root.addView(row);
+              setContentView(root);
+            }
+
+            Button button(LinearLayout row, String text) {
+              Button b = new Button(this);
+              b.setText(text);
+              row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+              return b;
+            }
+
+            @Override protected void onActivityResult(int req, int res, Intent data) {
+              if (res == RESULT_OK && data != null)
+                run(data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0));
+            }
+
+            void reply(String s) {
+              log.append("Jarvis: " + s + "\n");
+              tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j");
+            }
+
+            boolean has(String s, String... words) {
+              for (String w : words) if (s.contains(w)) return true;
+              return false;
+            }
+
+            String strip(String s, String... words) {
+              List<String> drop = Arrays.asList(words);
+              StringBuilder out = new StringBuilder();
+              for (String t : s.split("\\s+")) if (!drop.contains(t)) out.append(t).append(' ');
+              return out.toString().trim();
+            }
+
+            void go(Intent i, String done) {
+              try { startActivity(i); reply(done); } catch (Exception e) { reply("I could not do that on this phone."); }
+            }
+
+            void web(String url, String q) {
+              go(new Intent(Intent.ACTION_VIEW, Uri.parse(url + Uri.encode(q))), "Searching " + q);
+            }
+
+            void run(String raw) {
+              String s = raw.toLowerCase(Locale.ROOT).replace("a.m.", "am").replace("p.m.", "pm").trim();
+              if (s.isEmpty()) return;
+              log.append("You: " + raw + "\n");
+              s = strip(s, "hey", "jarvis", "please", "जार्विस");
+              Matcher n = Pattern.compile("(\\d{1,2})(?::(\\d{2}))?").matcher(s);
+              if (has(s, "timer", "टाइमर")) {
+                if (!n.find()) { reply("For how many minutes?"); return; }
+                int v = Integer.parseInt(n.group(1));
+                int sec = has(s, "second", "सेकंड") ? v : has(s, "hour", "घंट") ? v * 3600 : v * 60;
+                go(new Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, sec)
+                  .putExtra(AlarmClock.EXTRA_SKIP_UI, true), "Timer started.");
+              } else if (has(s, "alarm", "अलार्म")) {
+                if (!n.find()) { reply("Tell me the time, like alarm 6:30 am."); return; }
+                int h = Integer.parseInt(n.group(1));
+                int m = n.group(2) == null ? 0 : Integer.parseInt(n.group(2));
+                boolean pm = has(s, "pm", "shaam", "raat", "शाम", "रात", "दोपहर");
+                boolean am = has(s, "am", "subah", "सुबह");
+                if (pm && h < 12) h += 12;
+                if (am && !pm && h == 12) h = 0;
+                if (h > 23 || m > 59) { reply("That time is not valid."); return; }
+                go(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h)
+                  .putExtra(AlarmClock.EXTRA_MINUTES, m).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
+                  String.format(Locale.ROOT, "Alarm set for %02d:%02d.", h, m));
+              } else if (has(s, "youtube", "यूट्यूब") || s.startsWith("play ")) {
+                String q = strip(s, "youtube", "यूट्यूब", "open", "search", "play", "on", "for", "par", "pe", "पर", "पे",
+                  "kholo", "खोलो", "chalao", "चलाओ", "सर्च", "करो", "karo");
+                if (q.isEmpty()) open("youtube");
+                else web("https://www.youtube.com/results?search_query=", q);
+              } else if (has(s, "open ", "kholo", "खोलो", "खोल ")) {
+                open(strip(s, "open", "kholo", "खोलो", "खोल", "app", "ऐप", "karo", "करो"));
+              } else if (has(s, "search", "google", "सर्च", "गूगल")) {
+                web("https://www.google.com/search?q=", strip(s, "search", "google", "for", "on", "par", "pe", "पर", "सर्च", "गूगल", "करो", "karo"));
+              } else {
+                reply("I do not know that command yet.");
+              }
+            }
+
+            void open(String name) {
+              String[][] alias = {{"यूट्यूब", "youtube"}, {"व्हाट्सएप", "whatsapp"}, {"व्हाट्सऐप", "whatsapp"}, {"वॉट्सऐप", "whatsapp"},
+                {"इंस्टाग्राम", "instagram"}, {"कैमरा", "camera"}, {"क्रोम", "chrome"}, {"सेटिंग्स", "settings"}, {"सेटिंग", "settings"}, {"गूगल", "google"}};
+              for (String[] a : alias) name = name.replace(a[0], a[1]);
+              String want = name.replace(" ", "");
+              if (want.isEmpty()) { reply("Which app?"); return; }
+              Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+              ResolveInfo best = null;
+              for (ResolveInfo r : getPackageManager().queryIntentActivities(main, 0)) {
+                String label = r.loadLabel(getPackageManager()).toString().toLowerCase(Locale.ROOT).replace(" ", "");
+                if (label.equals(want)) { best = r; break; }
+                if (best == null && want.length() > 2 && label.contains(want)) best = r;
+              }
+              if (best == null) { reply("I could not find " + name); return; }
+              go(getPackageManager().getLaunchIntentForPackage(best.activityInfo.packageName), "Opening " + name);
+            }
+
+            @Override protected void onDestroy() { tts.shutdown(); super.onDestroy(); }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
