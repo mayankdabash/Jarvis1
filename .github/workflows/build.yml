@@ -28,11 +28,16 @@ jobs:
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
             <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <queries>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
               <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
               <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
             </queries>
@@ -41,6 +46,9 @@ jobs:
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
               <receiver android:name=".Reminder" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
+              <activity android:name=".Popup" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+              <service android:name=".Wake" android:exported="false" android:foregroundServiceType="microphone"/>
+              <service android:name=".Notes" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>
             </application>
           </manifest>
           EOF
@@ -66,10 +74,12 @@ jobs:
             TextView log;
             EditText input;
             boolean hindi = false;
-            static final int CYAN = Color.rgb(79, 212, 255);
+            int CYAN = Color.rgb(79, 212, 255);
 
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
+              boolean pop = this instanceof Popup;
+              CYAN = Reminder.prefs(this).getInt("color", CYAN);
               tts = new TextToSpeech(this, s -> {});
               Reminder.schedule(this);
               if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
@@ -94,10 +104,10 @@ jobs:
                   }
                   p.setStyle(Paint.Style.FILL);
                   c.drawCircle(x, y, r * .22f, p);
-                  postInvalidateDelayed(33);
+                  postInvalidateOnAnimation();
                 }
               };
-              root.addView(core, new LinearLayout.LayoutParams(-1, 500));
+              root.addView(core, new LinearLayout.LayoutParams(-1, pop ? 320 : 500));
               log = new TextView(this);
               log.setTextColor(Color.WHITE);
               log.setTextSize(17);
@@ -106,7 +116,9 @@ jobs:
               scroll.addView(log);
               root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
               input = new EditText(this);
-              input.setHint("Type a command");
+              input.setHint("Ask or search anything");
+              input.setBackground(round(Color.rgb(16, 40, 60)));
+              input.setPadding(48, 32, 48, 32);
               input.setTextColor(Color.WHITE);
               input.setHintTextColor(Color.GRAY);
               root.addView(input);
@@ -121,12 +133,22 @@ jobs:
                 try { startActivityForResult(i, 1); } catch (Exception e) { reply("Voice input is not available."); }
               });
               root.addView(row);
+              Button set = button(row, "⚙");
+              set.setOnClickListener(v -> settings());
               setContentView(root);
+              if (pop) {
+                getWindow().setGravity(Gravity.BOTTOM);
+                getWindow().setLayout(-1, getResources().getDisplayMetrics().heightPixels * 3 / 5);
+                String cmd = getIntent().getStringExtra("cmd");
+                root.postDelayed(() -> { if (cmd == null || cmd.isEmpty()) mic.performClick(); else run(cmd); }, 700);
+              } else wake();
             }
 
             Button button(LinearLayout row, String text) {
               Button b = new Button(this);
               b.setText(text);
+              b.setTextColor(Color.WHITE);
+              b.setBackground(round(Color.rgb(20, 60, 85)));
               row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
               return b;
             }
@@ -138,6 +160,9 @@ jobs:
 
             void reply(String s) {
               log.append("Jarvis: " + s + "\n");
+              tts.setLanguage(Locale.UK);
+              tts.setPitch(Reminder.prefs(this).getFloat("pitch", .8f));
+              tts.setSpeechRate(Reminder.prefs(this).getFloat("rate", 1f));
               tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j");
             }
 
@@ -203,12 +228,15 @@ jobs:
 
 
             List<String> history = new ArrayList<>();
+            boolean busy = false;
 
             boolean local(String raw, String s) {
               android.content.SharedPreferences p = Reminder.prefs(this);
               Reminder.newDay(this);
               Matcher m;
-              if (s.startsWith("remember ")) {
+              if (has(s, "read messages", "read my messages", "मैसेज पढ़")) {
+                reply(Notes.last.isEmpty() ? "No new messages captured. Check notification access in settings." : String.join(". ", Notes.last));
+              } else if (s.startsWith("remember ")) {
                 p.edit().putString("memory", p.getString("memory", "") + s.substring(9) + "\n").apply();
                 reply("I will remember that.");
               } else if (s.startsWith("goal ") || s.startsWith("add goal ")) {
@@ -255,6 +283,8 @@ jobs:
               String system = "You are Jarvis, a helpful assistant. Reply briefly in the user's language (Hindi, English or Hinglish), plain text. "
                 + "You cannot perform phone actions from this chat. Today is " + java.time.LocalDateTime.now()
                 + ". Saved facts: " + p.getString("memory", "") + " " + Reminder.report(this);
+              if (busy) { reply("Please wait, I am still answering."); return; }
+              busy = true;
               history.add(q);
               List<String> turns = new ArrayList<>(history);
               log.append("Jarvis is thinking...\n");
@@ -267,7 +297,7 @@ jobs:
                   org.json.JSONObject body = new org.json.JSONObject().put("contents", all)
                     .put("systemInstruction", new org.json.JSONObject().put("parts", parts(system)));
                   java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent").openConnection();
+                    "https://generativelanguage.googleapis.com/v1beta/models/" + p.getString("model", "gemini-3.5-flash-lite") + ":generateContent").openConnection();
                   c.setConnectTimeout(15000);
                   c.setReadTimeout(60000);
                   c.setRequestProperty("Content-Type", "application/json");
@@ -275,13 +305,14 @@ jobs:
                   c.setDoOutput(true);
                   c.getOutputStream().write(body.toString().getBytes("UTF-8"));
                   int code = c.getResponseCode();
-                  if (code != 200) throw new Exception("AI error " + code + (code == 429 ? ": free limit reached, try later." : ". Check your key."));
+                  if (code != 200) throw new Exception("AI error " + code + ": " + new org.json.JSONObject(new Scanner(c.getErrorStream(), "UTF-8").useDelimiter("\\A").next()).getJSONObject("error").getString("message"));
                   String json = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A").next();
                   out = new org.json.JSONObject(json).getJSONArray("candidates").getJSONObject(0)
                     .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
-                } catch (Exception e) { out = null; String msg = "Could not answer. " + e.getMessage(); runOnUiThread(() -> { history.clear(); reply(msg); }); }
+                } catch (Exception e) { out = null; String msg = "Could not answer. " + e.getMessage(); runOnUiThread(() -> { busy = false; history.clear(); reply(msg); }); }
                 String answer = out;
                 if (answer != null) runOnUiThread(() -> {
+                  busy = false;
                   history.add(answer);
                   while (history.size() > 8) { history.remove(0); history.remove(0); }
                   reply(answer);
@@ -292,6 +323,77 @@ jobs:
             org.json.JSONArray parts(String t) throws Exception {
               return new org.json.JSONArray().put(new org.json.JSONObject().put("text", t));
             }
+
+
+            android.graphics.drawable.GradientDrawable round(int color) {
+              android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+              d.setColor(color);
+              d.setCornerRadius(60);
+              d.setStroke(2, CYAN);
+              return d;
+            }
+
+            void wake() {
+              if (!Reminder.prefs(this).getBoolean("wake", false)) { stopService(new Intent(this, Wake.class)); return; }
+              if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) { requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 3); return; }
+              startForegroundService(new Intent(this, Wake.class));
+            }
+
+            @Override public void onRequestPermissionsResult(int code, String[] a, int[] r) {
+              if (code == 3 && r.length > 0 && r[0] == 0) wake();
+            }
+
+            EditText field(LinearLayout box, String label, String value) {
+              TextView t = new TextView(this);
+              t.setText(label);
+              box.addView(t);
+              EditText e = new EditText(this);
+              e.setText(value);
+              e.setSingleLine();
+              box.addView(e);
+              return e;
+            }
+
+            void settings() {
+              android.content.SharedPreferences p = Reminder.prefs(this);
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setPadding(40, 20, 40, 20);
+              CheckBox w = new CheckBox(this);
+              w.setText("Listen for Hey Jarvis");
+              w.setChecked(p.getBoolean("wake", false));
+              box.addView(w);
+              EditText color = field(box, "Colour (hex)", String.format("#%06X", CYAN & 0xFFFFFF));
+              EditText pitch = field(box, "Voice pitch (0.5 to 2)", "" + p.getFloat("pitch", .8f));
+              EditText rate = field(box, "Voice speed (0.5 to 2)", "" + p.getFloat("rate", 1f));
+              EditText model = field(box, "AI model", p.getString("model", "gemini-3.5-flash-lite"));
+              String[][] pages = {{"Allow popup over apps", "android.settings.action.MANAGE_OVERLAY_PERMISSION"},
+                {"Allow message reading", "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"}};
+              for (String[] page : pages) {
+                Button b = new Button(this);
+                b.setText(page[0]);
+                b.setOnClickListener(v -> {
+                  Intent i = new Intent(page[1]);
+                  if (page[1].contains("OVERLAY")) i.setData(Uri.parse("package:" + getPackageName()));
+                  startActivity(i);
+                });
+                box.addView(b);
+              }
+              ScrollView sv = new ScrollView(this);
+              sv.addView(box);
+              new AlertDialog.Builder(this).setTitle("Settings").setView(sv).setPositiveButton("Save", (d, n) -> {
+                try {
+                  p.edit().putBoolean("wake", w.isChecked()).putInt("color", Color.parseColor(color.getText().toString().trim()))
+                    .putFloat("pitch", Float.parseFloat(pitch.getText().toString())).putFloat("rate", Float.parseFloat(rate.getText().toString()))
+                    .putString("model", model.getText().toString().trim()).apply();
+                  wake();
+                  recreate();
+                } catch (Exception e) { reply("A setting is not valid."); }
+              }).show();
+            }
+
+            @Override protected void onStart() { super.onStart(); Wake.visible++; }
+            @Override protected void onStop() { super.onStop(); Wake.visible--; }
 
             void open(String name) {
               String[][] alias = {{"यूट्यूब", "youtube"}, {"व्हाट्सएप", "whatsapp"}, {"व्हाट्सऐप", "whatsapp"}, {"वॉट्सऐप", "whatsapp"},
@@ -371,6 +473,81 @@ jobs:
               }
               schedule(c);
             }
+          }
+          EOF
+          d=app/src/main/java/com/me/jarvis
+          cat > $d/Popup.java <<'EOF'
+          package com.me.jarvis;
+          public class Popup extends MainActivity {}
+          EOF
+          cat > $d/Notes.java <<'EOF'
+          package com.me.jarvis;
+          import android.service.notification.*;
+          import java.util.*;
+          public class Notes extends NotificationListenerService {
+            static List<String> last = new ArrayList<>();
+            @Override public void onNotificationPosted(StatusBarNotification n) {
+              if (n.isOngoing() || n.getPackageName().equals(getPackageName())) return;
+              CharSequence t = n.getNotification().extras.getCharSequence("android.title");
+              CharSequence x = n.getNotification().extras.getCharSequence("android.text");
+              if (t == null || x == null) return;
+              String m = "From " + t + ": " + x;
+              last.remove(m);
+              last.add(m);
+              if (last.size() > 5) last.remove(0);
+            }
+          }
+          EOF
+          cat > $d/Wake.java <<'EOF'
+          package com.me.jarvis;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.speech.*;
+          import java.util.*;
+          public class Wake extends Service implements RecognitionListener {
+            static int visible = 0;
+            Handler h = new Handler(Looper.getMainLooper());
+            SpeechRecognizer r;
+            Runnable listen = () -> {
+              if (visible > 0) { again(); return; }
+              if (r != null) r.destroy();
+              r = SpeechRecognizer.createSpeechRecognizer(this);
+              r.setRecognitionListener(this);
+              r.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN"));
+            };
+            void again() { h.removeCallbacks(listen); h.postDelayed(listen, 800); }
+            @Override public int onStartCommand(Intent i, int f, int id) {
+              getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel("w", "Wake word", NotificationManager.IMPORTANCE_LOW));
+              startForeground(9, new Notification.Builder(this, "w").setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Jarvis is listening").build());
+              again();
+              return START_NOT_STICKY;
+            }
+            @Override public void onResults(Bundle b) {
+              ArrayList<String> a = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+              if (a != null && !a.isEmpty() && visible == 0) {
+                String s = a.get(0).toLowerCase(Locale.ROOT);
+                String word = s.contains("jarvis") ? "jarvis" : s.contains("जार्विस") ? "जार्विस" : null;
+                if (word != null) startActivity(new Intent(this, Popup.class)
+                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                  .putExtra("cmd", s.substring(s.indexOf(word) + word.length()).trim()));
+              }
+              again();
+            }
+            @Override public void onError(int e) { again(); }
+            @Override public void onDestroy() { h.removeCallbacks(listen); if (r != null) r.destroy(); }
+            @Override public IBinder onBind(Intent i) { return null; }
+            public void onReadyForSpeech(Bundle b) {}
+            public void onBeginningOfSpeech() {}
+            public void onRmsChanged(float v) {}
+            public void onBufferReceived(byte[] b) {}
+            public void onEndOfSpeech() {}
+            public void onPartialResults(Bundle b) {}
+            public void onEvent(int t, Bundle b) {}
           }
           EOF
       - name: Build
